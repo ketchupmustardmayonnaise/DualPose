@@ -76,6 +76,11 @@
    matrix config itself must be reduced to 8 Y-lines (config/.xcfg reflash).  */
 #define APP_T37_LIVE_YSIZE  8
 
+/* Settle time after the single boot calibration. The controller needs a few
+   scan cycles to rebuild its reference before the first T37 read means
+   anything; 300 ms clears that at any T7 setting.                         */
+#define APP_T37_CAL_SETTLE_MS   300
+
 /* Binary frame:
      [0]=0xAA [1]=0x55 [2]=mode [3]=xSize [4]=ySize
      [5]=nodeCount_lo [6]=nodeCount_hi
@@ -287,6 +292,29 @@ void APP_Tasks ( void )
             /* Wait until the touch controller has been enumerated
                (object table parsed, T6/T37 available). */
             if (DRV_MAXTOUCH_IsReady(DRV_HANDLE_INVALID))
+            {
+                /* Calibrate exactly once, here at boot, and never again.
+                   Order matters: kill the controller's self-recalibration
+                   paths FIRST, then take the one baseline that holds for the
+                   whole run. Done the other way round the panel is still free
+                   to re-baseline itself the moment a hand rests on it long
+                   enough, which wipes every delta to zero mid-capture.      */
+                DRV_MAXTOUCH_AutoCalDisable(DRV_HANDLE_INVALID);
+                DRV_MAXTOUCH_Calibrate(DRV_HANDLE_INVALID);
+
+                appT37Timer = SYS_TIME_HANDLE_INVALID;
+                (void)SYS_TIME_DelayMS(APP_T37_CAL_SETTLE_MS, &appT37Timer);
+                appData.state = APP_STATE_T37_CALIBRATE;
+            }
+            break;
+        }
+
+        case APP_STATE_T37_CALIBRATE:
+        {
+            /* Let the controller finish rebuilding its reference before the
+               first read. Non-blocking -- reuses the pacing timer helpers
+               rather than spinning and starving the rest of the system.    */
+            if (APP_T37_TimerExpired())
             {
                 APP_T37_ArmTimer();
                 appData.state = APP_STATE_T37_CAPTURE;

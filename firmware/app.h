@@ -67,6 +67,7 @@ typedef enum
     /* T37 capacitive raw-data streaming over UART. */
     APP_STATE_T37_SETUP,        /* configure UART, arm pacing timer        */
     APP_STATE_T37_WAIT_READY,   /* wait for the touch controller to enum   */
+    APP_STATE_T37_CALIBRATE,    /* one-shot boot baseline, then never again */
     APP_STATE_T37_CAPTURE,      /* read a T37 frame and stream it out       */
 
 } APP_STATES;

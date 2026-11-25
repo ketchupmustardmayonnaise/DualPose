@@ -22,6 +22,14 @@ bool DRV_MAXTOUCH_IsReady ( DRV_HANDLE handle );
 
 bool DRV_MAXTOUCH_T7Set ( DRV_HANDLE handle, uint8_t idle, uint8_t active );
 
+/* T8 auto-calibration control. Disable first, then calibrate once, so the
+   panel cannot re-baseline itself under a resting hand mid-capture. */
+int DRV_MAXTOUCH_T8Get ( DRV_HANDLE handle, uint8_t *buf, int maxLen );
+
+bool DRV_MAXTOUCH_AutoCalDisable ( DRV_HANDLE handle );
+
+bool DRV_MAXTOUCH_Calibrate ( DRV_HANDLE handle );
+
 int DRV_MAXTOUCH_T37Read ( DRV_HANDLE handle,
                            uint8_t    mode,
                            int16_t   *nodes,

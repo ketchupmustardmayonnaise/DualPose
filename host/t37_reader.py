@@ -419,9 +419,70 @@ def write_aligned_csv(base, per_port, args):
           "-> %s" % (paired, len(t0s), tol * 1000.0, out))
 
 
+# --------------------------------------------------------------------------- #
+# Live multi-port matplotlib heat maps                                         #
+# --------------------------------------------------------------------------- #
+class MultiPlot:
+    """Side-by-side live heatmaps, one axes per port. Rendered only from the
+    main thread of run_capture_multi -- matplotlib is not thread-safe, so the
+    reader threads merely publish their newest Frame into latest[]."""
+
+    def __init__(self, names, args):
+        import matplotlib.pyplot as plt
+        self.plt = plt
+        self.args = args
+        self.names = list(names)
+        self.ims = [None] * len(self.names)
+        w, h = args.figsize
+        plt.ion()
+        self.fig, axes = plt.subplots(1, len(self.names),
+                                      figsize=(w * len(self.names), h),
+                                      squeeze=False)
+        self.axes = list(axes[0])
+        for ax, nm in zip(self.axes, self.names):
+            ax.set_title(nm)
+            ax.set_xlabel("X channel")
+            ax.set_ylabel("Y channel")
+        try:
+            self.fig.canvas.manager.set_window_title(
+                "T37 live - " + ", ".join(self.names))
+        except Exception:
+            pass
+        self.fig.tight_layout()
+
+    def alive(self):
+        return self.plt.fignum_exists(self.fig.number)
+
+    def update(self, frames, counts=None):
+        """Redraw from a snapshot of the per-port latest frames."""
+        import numpy as np
+        a = self.args
+        for i, fr in enumerate(frames):
+            if fr is None:
+                continue
+            grid = np.array(fr.grid(), dtype=np.int32).T    # rows=Y, cols=X
+            if self.ims[i] is None:
+                self.ims[i] = self.axes[i].imshow(
+                    grid, origin="lower", aspect="auto", cmap=a.cmap)
+                self.fig.colorbar(self.ims[i], ax=self.axes[i])
+            else:
+                self.ims[i].set_data(grid)
+            lo = a.vmin if a.vmin is not None else int(grid.min())
+            hi = a.vmax if a.vmax is not None else int(grid.max())
+            if hi <= lo:
+                hi = lo + 1
+            self.ims[i].set_clim(lo, hi)
+            self.axes[i].set_title(
+                "%s  %s %dx%d  min=%d max=%d%s"
+                % (self.names[i], MODE_NAMES.get(fr.mode, hex(fr.mode)),
+                   fr.xsize, fr.ysize, int(grid.min()), int(grid.max()),
+                   "" if counts is None else "  n=%d" % counts[i]))
+        self.plt.pause(0.001)
+
+
 def run_capture_multi(ports, args):
     """Read 2+ ports concurrently. Merged CSV (with 'port' column) +
-       side-by-side heatmap images."""
+       side-by-side heatmap images, and an optional live side-by-side plot."""
     sers = []
     for p in ports:
         try:
@@ -488,8 +549,12 @@ def run_capture_multi(ports, args):
     for t in threads:
         t.start()
 
+    plotter = None
     try:
         names_live = ["port%d" % i for i in range(len(sers))]
+        if args.plot:
+            plotter = MultiPlot(["p%d %s" % (i, p) for i, p in enumerate(ports)],
+                                args)
         # --quiet still emits a periodic health line so a silent/frozen board
         # (port open but no frames -- e.g. firmware I2C wedge) is visible.
         last_counts = list(counts)
@@ -498,6 +563,12 @@ def run_capture_multi(ports, args):
         while any(t.is_alive() for t in threads):
             if args.count and all(c >= args.count for c in counts):
                 break
+            if plotter is not None:
+                if not plotter.alive():
+                    break                   # window closed -> stop capturing
+                with lock:
+                    snap = list(latest)
+                plotter.update(snap, counts)
             if args.nums:
                 with lock:
                     snap = list(latest)
@@ -522,7 +593,10 @@ def run_capture_multi(ports, args):
                         "  ".join(parts)), flush=True)
                     last_counts = list(counts)
                     last_check = now
-            time.sleep(0.1)
+            if plotter is not None:
+                plotter.plt.pause(0.03)     # also services the GUI event loop
+            else:
+                time.sleep(0.1)
     except KeyboardInterrupt:
         pass
     finally:
@@ -622,7 +696,9 @@ def main():
                          "capture -> merged CSV (port column) + side-by-side "
                          "heatmap. e.g. --port /dev/cu.usbmodemA /dev/cu.usbmodemB")
     ap.add_argument("--baud", type=int, default=460800, help="baud (def 460800)")
-    ap.add_argument("--plot", action="store_true", help="live matplotlib heatmap")
+    ap.add_argument("--plot", action="store_true",
+                    help="live matplotlib heatmap; with 2+ ports the panels "
+                         "are drawn side by side in one window")
     ap.add_argument("--nums", action="store_true",
                     help="terminal display as a numeric grid instead of ASCII heatmap")
     ap.add_argument("--csv", metavar="FILE", help="log frames to CSV")
@@ -676,11 +752,10 @@ def main():
 
     # Two or more ports -> concurrent capture (merged CSV + side-by-side images)
     if len(args.port) > 1:
-        if args.plot:
-            print("note: --plot ignored in multi-port mode (use --nums for live)")
-        if not (args.csv or args.npz or _wants_heatmap(args) or args.nums):
-            sys.exit("multi-port mode needs --nums (live) or an output: "
-                     "--csv/--npz/--gif/--montage/--mean")
+        if not (args.plot or args.nums or args.csv or args.npz
+                or _wants_heatmap(args)):
+            sys.exit("multi-port mode needs --plot or --nums (live) or an "
+                     "output: --csv/--npz/--gif/--montage/--mean")
         run_capture_multi(args.port, args)
         return
 
